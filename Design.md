@@ -12,9 +12,35 @@ This is the top-level design document for CodeSwitch. It divides the virtual mac
 
 ## Concurrency
 
+CodeSwitch must provide multi-threaded execution to languages in supports in order to satisfy language requirements and in order to take full advantage of processor resources. CodeSwitch will provide concurrency with two models: traditional threads that are managed directly by the running program, and "green threads", a thread pool managed by CodeSwitch itself that the running program can execute tasks on.
+
+### Program-managed threads
+
+CodeSwitch must let programs it executes create, run, and destroy threads. Many languages expose threads directly in their standard libraries (e.g., C#, Java). While it's possible to implement language threads as "green" threads in the internal thread pool, this will likely break expectations: it may be very difficult to interoperate with native libraries that expect code to be executed on specific threads (because TLS).
+
+### Thread pool
+
+Some languages provide concurrency primitives without explicitly exposing threads to the programmer (e.g., Go). To support these languages, CodeSwitch will provide an internal pool of worker threads. This will largely be modeled on Go's runtime.
+
+The number of worker threads in the pool may fluctuate, but in order to avoid excessive contention, it will be capped to a configurable number that will default to the number of physical cores available. The number of directly managed threads used by the program may also count toward this cap, limiting the number of generic workers.
+
+CodeSwitch will track when a worker thread makes a potentially blocking call (e.g., receiving data from the network). When a thread is blocked, it will no longer count toward to the cap on worker threads, and additional workers may be created.
+
+Each worker will have a queue of ready tasks to execute. New tasks may be added to queue by the running program. Languages may have primitives for queuing tasks (for example, the `go` statement in Go), but tasks may be queued implicitly as well, for example by signaling a semaphore that a task was waiting on. When a task is no longer runnable (because it completed or suspended), the worker executes the next task in the queue.
+
+There will also be a global queue of ready tasks. Tasks may be added to the global queue when there is no scheduling advantage to executing on a specific worker.
+
+When a worker runs out of tasks in its ready queue, it may move some tasks from the global ready queue to its own ready queue. If the global ready queue is also empty, it may move tasks from another worker's ready queue. If there are no tasks to execute, the worker becomes idle. When a worker is idle for a configurable period of time, the worker thread may be released.
+
+### Tasks
+
+A task is the execution state needed by a worker thread. For tasks that haven't started yet, this may include a function to call and arguments. For tasks that are running or suspended, this will include a stack and other saved execution state.
+
 ## Memory
 
-## Execution and optimization
+## Execution
+
+## Optimization
 
 ## Tracing and debugging
 
