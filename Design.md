@@ -38,6 +38,30 @@ A task is the execution state needed by a worker thread. For tasks that haven't 
 
 ## Memory
 
+The memory management system is responsible for allocating memory and reclaiming unused memory.
+
+In general, it's easy to build a simple heap and garbage collector that work, but it's hard to build something that works well. Lots of measurements are needed on real world code, which doesn't exist for CodeSwitch. For now, we'll start out with something simple.
+
+### Heap
+
+Programs allocate memory on the heap when the size of an allocation is unpredictable or when the lifetime of the allocation doesn't match the lifetime of a stack frame.
+
+The CodeSwitch heap is organized in *chunks*, which are aligned, fixed-size regions of memory allocated using `mmap` or something similar. A chunk comprises a header with some bookkeeping information, a marking bitmap, and memory to be allocated. Chunk alignment is important: it must be possible to mask off the low bits of an address to find the chunk header.
+
+The chunk header contains at least the following:
+
+* Approximate count of free / used bytes on the chunk.
+* Pointer to the head of the free list.
+* List of addresses of pointers from other chunks to this chunk. 
+
+The marking bitmap is used during garbage collection. Each bit corresponds to an 8-byte aligned address in the allocated region. When the garbage collector identifies a live pointer to the allocated region, it sets the corresponding bit to prevent that memory from being reused later.
+
+The allocated region can be thought of as a set of objects stored contiguously in memory. Objects must be aligned to 8 bytes because a bit in the marking bitmap must correspond to the beginning of an object.
+
+### Garbage collection
+
+### Stacks
+
 ## Execution
 
 ## Optimization
