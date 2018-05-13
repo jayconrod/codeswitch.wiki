@@ -60,7 +60,25 @@ The allocated region can be thought of as a set of objects stored contiguously i
 
 ### Garbage collection
 
+Garbage collection will be carried out using a concurrent marking algorithm, followed by sweeping or compacting. Generational collection may be used to, depending on what performance looks like.
+
+Marking will begin when the heap reaches a certain size threshold. At this point, all objects on the heap are "white" (their mark bits are zero, and they are considered unreachable). The world will be stopped briefly, and GC roots (globals, stacks, handles) will added to a work list. When the world starts, objects on the work list will be marked "black", and white objects they point to will be added to the work list. Marking may be performed incrementally by mutator threads on allocation, or by separate tasks started by the garbage collector.
+
+Pointer writes will be tracked with a write barrier. When a pointer to a white object is stored in a black object, the white object is added to the marking work list. The write barrier also tracks references across chunks. When an object is moved, pointers to that object on other chunks need to be updated. (Pointers within a chunk don't require additional book keeping since all objects are moved at the same time).
+
+When marking is complete, the garbage collector may sweep or compact. Sweeping involves iterating over chunks, coalescing contiguous white objects into free blocks, zeroing their contents, and adding them to the free list. Compacting involves moving objects from a sparsely populated chunks to other chunks, then unmapping the memory used by the now-empty chunk. Both sweeping and compacting may be performed by background threads, but compacting may involve more stop-the-world pauses.
+
 ### Stacks
+
+In order to support a large number of concurrent tasks, CodeSwitch will initially allocate each task a small stack and allow it to grow when it's near overflow. We may want to allow stacks to shrink, but without the possibility of growing and shrinking in a loop causing lots of copying.
+
+It may be necessary to support copying of all or part of a stack in order to support constructs like call/cc.
+
+To support the garbage collector, it must also be possible to discover where pointers are stored on the stack and in registers. This will be accomplished using safe points and pointer maps. At specific offsets within a function (e.g., at call sites and allocation sites where garbage collection can be triggered), functions will store a bitmap indicating which stack slots or registers contain pointers.
+
+### Handles
+
+Handles allow the CodeSwitch run-time and native code linked with the run-time to reference objects on the garbage collected heap. Rather than referencing objects directly with raw pointers, native code will use handles that point to a handle table that contains pointers to actual objects. The garbage collector can safely move objects by updating their references in the handle table without needing to touch native stacks.
 
 ## Execution
 
