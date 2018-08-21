@@ -44,29 +44,30 @@ In general, it's easy to build a simple heap and garbage collector that work, bu
 
 ### Heap
 
-Programs allocate memory on the heap when the size of an allocation is unpredictable or when the lifetime of the allocation doesn't match the lifetime of a stack frame.
+The design of the heap is inspired by the Go runtime's heap, described in [Rick Hudson's keynote at ISMM](https://blog.golang.org/ismmkeynote).
 
-The CodeSwitch heap is organized in *chunks*, which are aligned, fixed-size regions of memory allocated using `mmap` or something similar. A chunk comprises a header with some bookkeeping information, a marking bitmap, and memory to be allocated. Chunk alignment is important: it must be possible to mask off the low bits of an address to find the chunk header.
+The CodeSwitch heap is organized in *chunks*, which are aligned, fixed-size regions of memory allocated using `mmap` or something similar. Chunk size may be configurable, but the default will be something like 1 MB. A chunk comprises a header with some bookkeeping information and memory to be allocated. All objects allocated on a chunk must be the same size so that the beginning of an object may be found from an interior pointer. Chunk alignment is also important: it must be possible find the chunk header by masking off the low bits of a pointer into the chunk's data.
 
 The chunk header contains at least the following:
 
 * Approximate count of free / used bytes on the chunk.
-* Pointer to the head of the free list.
-* List of addresses of pointers from other chunks to this chunk. 
+* Offset of first allocatable object.
+* Allocation bitmap.
+* Marking bitmap.
 
 The marking bitmap is used during garbage collection. Each bit corresponds to an 8-byte aligned address in the allocated region. When the garbage collector identifies a live pointer to the allocated region, it sets the corresponding bit to prevent that memory from being reused later.
 
-The allocated region can be thought of as a set of objects stored contiguously in memory. Objects must be aligned to 8 bytes because a bit in the marking bitmap must correspond to the beginning of an object.
+Large objects that can't easily fit into a chunk may be allocated with `mmap` in a separate part of the address space so they may be recognized easily by the garbage collector.
 
 ### Garbage collection
 
-Garbage collection will be carried out using a concurrent marking algorithm, followed by sweeping or compacting. Generational collection may be used to, depending on what performance looks like.
+Garbage collection will be carried out using a concurrent marking algorithm, followed by concurrent sweeping. Objects won't be moved during garbage collection to reduce the need for a write barrier.
 
-Marking will begin when the heap reaches a certain size threshold. At this point, all objects on the heap are "white" (their mark bits are zero, and they are considered unreachable). The world will be stopped briefly, and GC roots (globals, stacks, handles) will added to a work list. When the world starts, objects on the work list will be marked "black", and white objects they point to will be added to the work list. Marking may be performed incrementally by mutator threads on allocation, or by separate tasks started by the garbage collector.
+Marking will begin when the heap reaches a certain size threshold. At this point, all objects on the heap are "white" (not reachable from roots). The world will be stopped briefly, and GC roots (globals, stacks, handles) will be scanned. Objects they point to will be marked "grey" (reachable but not scanned) and added to a worklist. After the world resumes, newly allocated objects will be marked "black" (reachable, fully scanned). The garbage collector will perform a search using the worklist: grey objects will be removed, marked black, and their pointers will be scanned. Any white objects found will be marked grey and added to the worklist. The marking process can be parallelized by splitting the worklist among threads.
 
-Pointer writes will be tracked with a write barrier. When a pointer to a white object is stored in a black object, the white object is added to the marking work list. The write barrier also tracks references across chunks. When an object is moved, pointers to that object on other chunks need to be updated. (Pointers within a chunk don't require additional book keeping since all objects are moved at the same time).
+A write barrier will detect pointer stores from black to white objects. When this kind of write is detected, the white object will be marked grey and added to the worklist.
 
-When marking is complete, the garbage collector may sweep or compact. Sweeping involves iterating over chunks, coalescing contiguous white objects into free blocks, zeroing their contents, and adding them to the free list. Compacting involves moving objects from a sparsely populated chunks to other chunks, then unmapping the memory used by the now-empty chunk. Both sweeping and compacting may be performed by background threads, but compacting may involve more stop-the-world pauses.
+Marking is complete when the worklist is empty and all objects are either black (live) or white (dead). The garbage collector may reclaim memory used by dead objects by visiting each chunk and resetting allocation bits. Chunks with no allocated objects may be released, but since there is no compaction, we may end up with sparsely populated chunks. Dead large objects may be unmapped without further processing.
 
 ### Stacks
 
